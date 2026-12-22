@@ -1748,6 +1748,7 @@ const state = {
   tab: 'beranda',
   promoIdx: 0,   // indeks banner PROMOS yang tampil di beranda
   category: 'Semua',
+  opsiPick: {},      // pilihan level pedas/rasa/kuah di detail Seblak
   toppingPick: [],   // id produk topping yang lagi dicentang di detail Seblak
   porsi: [],         // catatan tiap porsi seblak + topping-nya ({produkId, toppingIds}), dipakai buat Catatan pesanan
   jajananCategory: 'Semua',   // filter kategori tab Jajanan (terpisah dari state.category milik Belanja)
@@ -2055,6 +2056,7 @@ function changeQty(id, delta){
   const p = PRODUCTS.find(p=>p.id===id);
   if(!p) return;
   const cur = state.cart[id]||0;
+  if(delta>0 && isSeblak(p)){ openProduct(p.id); showToast('Pilih level pedas, rasa & kuah dulu'); return; }
   state.cart[id] = Math.max(0, Math.min(p.stok, cur+delta));
   pangkasPorsi_(p.id);
   pruneTebus();
@@ -2067,6 +2069,7 @@ function setQty(id, val){
   let n = parseInt(val, 10);
   if(isNaN(n) || n<0) n = 0;
   n = Math.min(p.stok, n);
+  if(isSeblak(p) && n>(state.cart[id]||0)){ openProduct(p.id); showToast('Pilih level pedas, rasa & kuah dulu'); return; }
   state.cart[id] = n;
   pangkasPorsi_(p.id);
   pruneTebus();
@@ -2075,15 +2078,19 @@ function setQty(id, val){
 /** Tambah 1 porsi Seblak + topping yang dicentang. Topping masuk keranjang sebagai produk
  *  biasa (harga & stok dicek server), pilihan per porsi dicatat di state.porsi. */
 function addPorsi(id){
-  const p = productById(id); if(!p || !punyaTopping(p)) return;
+  const p = productById(id); if(!p || !isSeblak(p)) return;
+  const belum = OPSI_SEBLAK.find(g=>!state.opsiPick[g.key]);
+  if(belum){ showToast('Pilih '+belum.label+' dulu'); return; }
+  const opsi = OPSI_SEBLAK.map(g=>state.opsiPick[g.key]).join(', ');
   const tops = pickedToppings();
   if((state.cart[p.id]||0) >= p.stok){ showToast('Stok '+p.nama+' tidak cukup'); return; }
   const kurang = tops.find(t=>(state.cart[t.id]||0) >= t.stok);
   if(kurang){ showToast('Stok topping '+kurang.nama+' tidak cukup'); return; }
   state.cart[p.id] = (state.cart[p.id]||0) + 1;
   tops.forEach(t=>{ state.cart[t.id] = (state.cart[t.id]||0) + 1; });
-  state.porsi.push({ produkId:p.id, toppingIds:tops.map(t=>t.id) });
+  state.porsi.push({ produkId:p.id, toppingIds:tops.map(t=>t.id), opsi:opsi });
   state.toppingPick = [];
+  state.opsiPick = {};
   pruneTebus();
   refresh();
   showToast('Ditambahkan ke keranjang');
@@ -2114,9 +2121,9 @@ function porsiGrup_(){
   const sisa = {};
   Object.keys(state.cart).forEach(id=>{ sisa[id] = state.cart[id]||0; });
   const grup = {}, urut = [];
-  const tambah = (produkId, names)=>{
-    const key = produkId+'|'+names.join(',');
-    if(!grup[key]){ grup[key] = { produkId:produkId, qty:0, toppings:names }; urut.push(key); }
+  const tambah = (produkId, names, opsi)=>{
+    const key = produkId+'|'+names.join(',')+'|'+(opsi||'');
+    if(!grup[key]){ grup[key] = { produkId:produkId, qty:0, toppings:names, opsi:opsi||'' }; urut.push(key); }
     grup[key].qty++;
   };
   state.porsi.forEach(po=>{
@@ -2128,7 +2135,7 @@ function porsiGrup_(){
       sisa[tid]--;
       const t = productById(tid); if(t) names.push(t.nama);
     });
-    tambah(po.produkId, names);
+    tambah(po.produkId, names, po.opsi);
   });
   Object.keys(sisa).forEach(id=>{
     if(!isSeblak(productById(id))) return;
@@ -2146,7 +2153,8 @@ function porsiBaris_(){
   state.porsi.forEach((po, rec)=>{
     if(!(sisa[po.produkId] > 0)) return;
     ambil(po.produkId, ++n);
-    rows[rows.length-1].rec = rec;   // catatan asal porsi ini, dipakai tombol hapus
+    rows[rows.length-1].rec = rec;
+    if(po.opsi) rows[rows.length-1].opsi = po.opsi;   // catatan asal porsi ini, dipakai tombol hapus
     po.toppingIds.forEach(tid=>{ if(sisa[tid] > 0) ambil(tid, n); });
   });
   Object.keys(sisa).forEach(id=>{
@@ -2161,7 +2169,7 @@ function susunPorsi_(items){
   let terakhir = 0;
   return items.filter(i=>i.porsi>0).sort((a,b)=>a.porsi-b.porsi).map(i=>{
     const awal = i.porsi!==terakhir; terakhir = i.porsi;
-    return Object.assign({}, i, { nama:(awal ? '#'+i.porsi+' ' : '+ ')+i.nama });
+    return Object.assign({}, i, { nama:(awal ? '#'+i.porsi+' ' : '+ ')+i.nama+(i.opsi ? ' ('+i.opsi+')' : '') });
   }).concat(items.filter(i=>!(i.porsi>0)));
 }
 /** Kartu rincian per porsi di Keranjang & Checkout (kosong kalau tidak ada seblak). */
@@ -2170,7 +2178,7 @@ function porsiRincianHtml_(){
   if(!rows.some(r=>r.porsi>0)) return '';
   const items = susunPorsi_(rows.map(r=>{
     const p = productById(r.produkId);
-    return { nama:p.nama, qty:r.qty, harga:hargaAkhir(p), porsi:r.porsi };
+    return { nama:p.nama, qty:r.qty, harga:hargaAkhir(p), porsi:r.porsi, opsi:r.opsi };
   }));
   return '<div class="ct-card"><h4>Rincian per Porsi</h4>'
     + items.map(i=>'<div class="ct-row"><span>'+esc(i.nama)+(i.qty>1?' ('+i.qty+'x)':'')+'</span><b>'+rupiah(i.harga*i.qty)+'</b></div>').join('')
@@ -2196,6 +2204,7 @@ function porsiKartuHtml_(rows){
       return '<div style="display:flex;justify-content:space-between;gap:8px"><span>+ '+esc(t.nama)+'</span><span>'+rupiah(hargaAkhir(t))+'</span></div>'; }).join('');
     return '<div class="ct-item"><div class="ct-img"'+pAttr(p.id)+'>'+img+'</div><div class="ct-info">'
       + '<div><span class="ct-pkg">Porsi '+n+'</span><h5>'+esc(p.nama)+' <span style="float:right">'+rupiah(hargaAkhir(p))+'</span></h5>'
+      + (isi[0].opsi ? '<div class="ct-top"><b>'+esc(isi[0].opsi)+'</b></div>' : '')
       + '<div class="ct-top">'+(tops || 'tanpa topping')+'</div>'
       + '<div class="ct-pr"><b>Total porsi '+rupiah(total)+'</b></div></div>'
       + '<div class="ct-act"><button class="ct-del" data-action="porsi-hapus" data-n="'+n+'" aria-label="Hapus porsi">'+msym('delete')+'</button>'
@@ -2217,17 +2226,17 @@ function tambahPorsiSama_(n){
   const kurang = isi.map(r=>productById(r.produkId)).find(p=>(state.cart[p.id]||0) >= p.stok);
   if(kurang){ showToast('Stok '+kurang.nama+' tidak cukup'); return; }
   isi.forEach(r=>{ state.cart[r.produkId]++; });
-  state.porsi.push({ produkId:isi[0].produkId, toppingIds:isi.slice(1).map(r=>r.produkId) });
+  state.porsi.push({ produkId:isi[0].produkId, toppingIds:isi.slice(1).map(r=>r.produkId), opsi:isi[0].opsi });
   pruneTebus();
   refresh();
 }
 /** Teks Catatan pesanan (terbaca kasir & kurir). Kosong kalau tidak ada seblak bertopping. */
 function porsiCatatan_(){
   const g = porsiGrup_();
-  if(!g.some(x=>x.toppings.length>0)) return '';
+  if(!g.some(x=>x.toppings.length>0 || x.opsi)) return '';
   return 'Topping seblak:\n' + g.map(x=>{
     const p = productById(x.produkId);
-    return '- ' + x.qty + 'x ' + (p ? p.nama : 'Seblak') + ': ' + (x.toppings.length ? x.toppings.join(', ') : 'tanpa topping');
+    return '- ' + x.qty + 'x ' + (p ? p.nama : 'Seblak') + (x.opsi ? ' ('+x.opsi+')' : '') + ': ' + (x.toppings.length ? x.toppings.join(', ') : 'tanpa topping');
   }).join('\n');
 }
 
@@ -4154,7 +4163,7 @@ async function submitOrder(){
       catatan: saved.Catatan || '',
       metode: state.method,
       bayar: saved.MetodeBayar || (state.payment==='qris' ? 'QRIS' : (state.payment==='va' ? 'VA' : 'COD')),
-      items: (saved.Items || []).map(it=>({ nama: it.nama, qty: it.qty, harga: it.harga, porsi: it.porsi })),
+      items: (saved.Items || []).map(it=>({ nama: it.nama, qty: it.qty, harga: it.harga, porsi: it.porsi, opsi: it.opsi })),
       jumlahItem: (saved.Items || []).reduce((s,it)=>s+it.qty,0),
       total: saved.Total != null ? saved.Total : cartTotal(),
       biaya: Number(saved.BiayaLayanan) || 0,   // biaya layanan QRIS/VA (angka server), di luar `total` belanja
@@ -4881,7 +4890,7 @@ async function loadRiwayatPelanggan(){
       metode: o.Tipe==='Delivery' ? 'antar' : 'ambil',
       alamat: o.Alamat || '',
       catatan: o.Catatan || '',
-      items: (o.Items||[]).map(it=>({ nama: it.nama, qty: it.qty, harga: it.harga, porsi: it.porsi })),
+      items: (o.Items||[]).map(it=>({ nama: it.nama, qty: it.qty, harga: it.harga, porsi: it.porsi, opsi: it.opsi })),
       jumlahItem: (o.Items||[]).reduce((s,it)=>s+it.qty,0),
       total: o.Total,
       biaya: Number(o.BiayaLayanan) || 0,
@@ -5581,8 +5590,24 @@ function detailPromoHtml(p){
   return cards.length ? '<h2>Promo pada Produk ini</h2>'+cards.join('') : '';
 }
 
+/* Pilihan Seblak (WAJIB dipilih). Kalau daftar ini diubah, samakan OPSI_SEBLAK di PesananOnlineService.js. */
+const OPSI_SEBLAK = [
+  { key:'pedas', label:'Level Pedas', list:['Ori','Sedang','Pedas','Pedas Banget'] },
+  { key:'rasa',  label:'Rasa',        list:['Gurih Asin','Pedas Manis','Gurih'] },
+  { key:'kuah',  label:'Kuah',        list:['Kuah Banjir','Tidak Banjir'] },
+];
+function opsiSectionHtml_(){
+  return OPSI_SEBLAK.map(g=>'<h2>'+g.label+' <small>(wajib)</small></h2><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">'
+    + g.list.map((v,i)=>'<button class="tp-row'+(state.opsiPick[g.key]===v?' on':'')+'" style="width:auto" data-action="opsi-pilih" data-key="'+g.key+'" data-i="'+i+'">'+v+'</button>').join('')
+    + '</div>').join('');
+}
+function pilihOpsi_(key, i){
+  state.opsiPick[key] = OPSI_SEBLAK.find(g=>g.key===key).list[i];
+  if(state.detailId!=null) renderDetailDynamic();
+}
 function toppingSectionHtml(p){
-  if(!punyaTopping(p)) return '';
+  if(!isSeblak(p)) return '';
+  if(!punyaTopping(p)) return opsiSectionHtml_();
   const rows = toppingList().map(t=>{
     const on = state.toppingPick.includes(t.id), habis = t.stok<=0;
     const foto = t.gambar ? '<button class="link-btn" style="flex:none" data-action="topping-foto" data-id="'+esc(t.id)+'">Lihat foto</button>' : '';
@@ -5592,12 +5617,12 @@ function toppingSectionHtml(p){
       + '<span class="tp-nm">'+esc(t.nama)+(habis?' <em>(habis)</em>':'')+'</span>'
       + '<b>+'+rupiah(t.harga)+'</b></button>' + foto + '</div>';
   }).join('');
-  return '<h2>Pilih Topping <small>(opsional)</small></h2><div class="tp-list">'+rows+'</div>';
+  return opsiSectionHtml_() + '<h2>Pilih Topping <small>(opsional)</small></h2><div class="tp-list">'+rows+'</div>';
 }
 function detailBarHtml(p){
   if(p.stok<=0) return '<button class="dt-cta" disabled>Stok Habis</button>';
   const id = esc(p.id), qty = state.cart[p.id]||0;
-  if(punyaTopping(p)){
+  if(isSeblak(p)){
     const total = hargaAkhir(p) + pickedToppings().reduce((sum,t)=>sum+t.harga,0);
     return (qty>0 ? '<button class="dt-cta alt" data-action="open-cart">Keranjang ('+qty+')</button>' : '')
       + '<button class="dt-cta" data-action="add-porsi" data-id="'+id+'"'+(qty>=p.stok?' disabled':'')+'>+ Keranjang<small>'+rupiah(total)+'</small></button>';
@@ -5663,6 +5688,7 @@ function renderDetailDynamic(){
 function openProduct(id){
   const p = productById(id); if(!p) return;
   state.toppingPick = [];
+  state.opsiPick = {};
   if(state.cartOpen) closeCart();
   const wasOpen = state.detailId!=null;
   state.detailId = p.id;
@@ -5709,6 +5735,7 @@ document.addEventListener('click', function(e){
   else if(a==='open-topping') openProduct(t.dataset.id);
   else if(a==='topping-toggle') toggleTopping(t.dataset.id);
   else if(a==='add-porsi') addPorsi(t.dataset.id);
+  else if(a==='opsi-pilih') pilihOpsi_(t.dataset.key, Number(t.dataset.i));
   else if(a==='topping-foto') lihatFotoTopping_(t.dataset.id);
   else if(a==='porsi-hapus') hapusPorsi_(Number(t.dataset.n));
   else if(a==='porsi-lagi') tambahPorsiSama_(Number(t.dataset.n));
