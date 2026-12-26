@@ -6125,11 +6125,21 @@ function tampilkanPanduanInstallIOS() {
     '<div id="chat-float"><button class="cf-go" data-chat-open aria-label="Chat toko">'+msym('chat')+'</button><span class="cf-lbl">CHAT TOKO</span>'
     +'<span id="cf-badge" hidden></span><button class="cf-x" aria-label="Tutup ikon chat">&times;</button></div>');
   document.querySelector('#chat-float .cf-x').onclick=()=>{ $('chat-float').hidden=true; };
-  const jmlToko=d=>d.filter(x=>x.dari==='toko').length;
+  // Chat direset: pesan yang umurnya lewat 24 jam tidak ditampilkan lagi.
+  // Waktu dari server berformat "dd/MM HH:mm" (WIB, tanpa tahun).
+  const MASA_CHAT=24*60*60*1000;
+  function waktuMs(s){
+    const m=String(s).match(/(\d{1,2})\/(\d{1,2})\s+(\d{1,2})[:.](\d{2})/);
+    if(!m) return NaN;
+    const th=new Date().getFullYear(), ms=y=>Date.UTC(y,m[2]-1,m[1],m[3]-7,m[4]);
+    return ms(th)>Date.now()+MASA_CHAT ? ms(th-1) : ms(th);   // 31/12 dibaca 1 Januari = tahun lalu
+  }
+  const baru=d=>(d||[]).filter(x=>!(Date.now()-waktuMs(x.waktu)>MASA_CHAT));   // format tak dikenal tetap tampil
+  const balasan=d=>d.filter(x=>x.dari==='toko'), kunci=m=>m.waktu+'|'+m.pesan;
   function badge(n){ $('cf-badge').textContent=n; $('cf-badge').hidden=!(n>0); }
   async function cek(){
     if(!cfg.pernah || document.hidden || $('chat-overlay').getAttribute('data-open')==='true') return;
-    try{ badge(jmlToko(await api('apiChatAmbilPublik',{chatId:cfg.id})) - (cfg.lihat||0)); }catch(e){}
+    try{ const t=balasan(baru(await api('apiChatAmbilPublik',{chatId:cfg.id}))); badge(t.length-1-t.map(kunci).lastIndexOf(cfg.akhir)); }catch(e){}
   }
   setInterval(cek,60000); cek();
 
@@ -6164,7 +6174,7 @@ function tampilkanPanduanInstallIOS() {
     const g=gen;
     try{
       const d = mode==='user' ? await api('apiChatAmbilPublik',{chatId:cfg.id}) : await api('apiChatAdminPublik',{pin:pin});
-      if(g===gen){ semua=d||[]; if(mode==='user'){ cfg.lihat=jmlToko(semua); simpan(); badge(0); } gambar(); }
+      if(g===gen){ semua=baru(d); if(mode==='user'){ const t=balasan(semua); if(t.length){ cfg.akhir=kunci(t[t.length-1]); simpan(); } badge(0); } gambar(); }
     }catch(e){ if(g===gen) showToast(e.message); }
   }
   async function kirim(){
@@ -6174,7 +6184,7 @@ function tampilkanPanduanInstallIOS() {
     try{
       if(mode==='pin'){
         const d=await api('apiChatAdminPublik',{pin:t});
-        pin=t; ganti('inbox'); semua=d; gambar(); return;
+        pin=t; ganti('inbox'); semua=baru(d); gambar(); return;
       }
       if(mode==='user'){
         const m=member();
